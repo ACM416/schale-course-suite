@@ -173,6 +173,21 @@ def _serialize_cookies(cookies_obj) -> List[Dict[str, Any]]:
     return cookie_jar_to_list(cookies_obj)
 
 
+def _parse_progress(val: Any) -> float:
+    """Safely parse Zhihuishu progress values like '43.1%', '100', 50.0, None."""
+    if val is None or val == "":
+        return 0.0
+    if isinstance(val, (int, float)):
+        return max(0.0, min(100.0, float(val)))
+    s = str(val).strip().rstrip("%").strip()
+    if not s:
+        return 0.0
+    try:
+        return max(0.0, min(100.0, float(s)))
+    except Exception:
+        return 0.0
+
+
 def create_app(data_dir: Optional[str] = None, template_dir: Optional[str] = None, static_dir: Optional[str] = None) -> Flask:
     _install_thread_safe_hooks()
 
@@ -326,46 +341,101 @@ def create_app(data_dir: Optional[str] = None, template_dir: Optional[str] = Non
         def fetch_courses(self) -> tuple:
             course_list: List[Dict[str, Any]] = []
             errors: List[str] = []
-            try:
-                self.fucker.courses.zhidao = None
-                for c in (self.fucker.getZhidaoList() or []):
-                    course_list.append(
-                        {
-                            "id": c.secret,
-                            "name": c.courseName,
-                            "type": "zhidao",
-                            "type_label": "共享学分课",
-                            "progress": float(getattr(c, "progress", 0) or 0),
-                            "school": getattr(c, "schoolName", ""),
-                            "instructor": getattr(c, "instructorName", ""),
-                            "cover": getattr(c, "courseImg", ""),
-                        }
-                    )
-            except Exception as e:
-                errors.append(f"获取共享学分课异常: {e}")
+            seen_secrets = set()
 
+            # 1. Zhidao shared credit courses: ongoing (status=0) + finished (status=1)
+            for st_code, is_finished in ((0, False), (1, True)):
+                try:
+                    if st_code == 0:
+                        self.fucker.courses.zhidao = None
+                    raw_list = self.fucker.getZhidaoList(status=st_code) or []
+                    for c in raw_list:
+                        sec = str(getattr(c, "secret", "") or "").strip()
+                        if not sec or sec in seen_secrets:
+                            continue
+                        seen_secrets.add(sec)
+                        prog = _parse_progress(getattr(c, "progress", 0))
+                        fin = is_finished or prog >= 99.5
+                        course_list.append(
+                            {
+                                "id": sec,
+                                "name": getattr(c, "courseName", "") or f"课程 #{sec[:8]}",
+                                "type": "zhidao",
+                                "type_label": "共享学分课·已结课" if is_finished else "共享学分课",
+                                "finished": fin,
+                                "progress": prog,
+                                "school": getattr(c, "schoolName", "") or "",
+                                "instructor": getattr(c, "teacherName", "") or getattr(c, "instructorName", "") or "",
+                                "cover": getattr(c, "courseImg", "") or "",
+                                "lesson_name": getattr(c, "lessonName", "") or "",
+                            }
+                        )
+                except Exception as e:
+                    tag = "进行中共享学分课" if st_code == 0 else "已结课共享学分课"
+                    msg = f"获取{tag}异常: {e}"
+                    errors.append(msg)
+                    self.add_log(f"⚠️ {msg}", "WARNING")
+
+            # 2. Hike in-school credit courses
             try:
                 self.fucker.courses.hike = None
                 for c in (self.fucker.getHikeList() or []):
+                    raw_rate = getattr(c, "studyRate", None)
+                    prog = _parse_progress(raw_rate if raw_rate is not None else getattr(c, "progress", 0))
                     course_list.append(
                         {
-                            "id": str(c.courseId),
-                            "name": c.courseName,
+                            "id": str(getattr(c, "courseId", "")),
+                            "name": getattr(c, "courseName", "") or f"校内课 #{getattr(c, 'courseId', '')}",
                             "type": "hike",
                             "type_label": "校内学分课",
-                            "progress": float(getattr(c, "progress", 0) or 0),
-                            "school": getattr(c, "schoolName", ""),
-                            "instructor": getattr(c, "teacherName", ""),
-                            "cover": getattr(c, "courseCover", ""),
+                            "finished": prog >= 99.5,
+                            "progress": prog,
+                            "school": getattr(c, "schoolName", "") or "",
+                            "instructor": getattr(c, "teacherName", "") or "",
+                            "cover": getattr(c, "courseImg", "") or getattr(c, "courseCover", "") or "",
+                            "lesson_name": "",
                         }
                     )
             except Exception as e:
-                errors.append(f"获取校内学分课异常: {e}")
+                msg = f"获取校内学分课异常: {e}"
+                errors.append(msg)
+                self.add_log(f"⚠️ {msg}", "WARNING")
+
+            # 3. Zhidao AI / Knowledge Graph courses
+            try:
+                ai_raw = self.fucker.getZhidaoAiList() or []
+                if isinstance(ai_raw, list):
+                    for c in ai_raw:
+                        cid_val = getattr(c, "courseId", None) if not isinstance(c, dict) else c.get("courseId")
+                        cls_val = getattr(c, "classId", None) if not isinstance(c, dict) else c.get("classId")
+                        if not cid_val or not cls_val:
+                            continue
+                        getter = (lambda k, d="": c.get(k, d)) if isinstance(c, dict) else (lambda k, d="": getattr(c, k, d) or d)
+                        prog = _parse_progress(getter("studyProgress", getter("progress", 0)))
+                        course_list.append(
+                            {
+                                "id": f"ai:{cid_val}:{cls_val}",
+                                "name": getter("courseName") or getter("name") or f"AI课程 #{cid_val}",
+                                "type": "ai",
+                                "type_label": "AI 知识图谱课",
+                                "finished": prog >= 99.5,
+                                "progress": prog,
+                                "school": getter("schoolName"),
+                                "instructor": getter("teacherName"),
+                                "cover": getter("courseImg") or getter("courseCover"),
+                                "lesson_name": "",
+                            }
+                        )
+            except Exception as e:
+                self.add_log(f"ℹ️ 未检测到 AI 知识图谱课或接口暂不可用: {e}", "INFO")
 
             if course_list:
                 self.cached_courses = {str(c["id"]): c for c in course_list}
-                if not self.state["school_name"] and course_list[0].get("school"):
-                    self.state["school_name"] = course_list[0]["school"]
+                if not self.state["school_name"]:
+                    for c in course_list:
+                        if c.get("school"):
+                            self.state["school_name"] = c["school"]
+                            break
             return course_list, errors
 
         def start_courses(self, course_ids: List[str], speed: float) -> tuple:
@@ -381,9 +451,13 @@ def create_app(data_dir: Optional[str] = None, template_dir: Optional[str] = Non
                     courses, errs = self.fetch_courses()
                     if not courses:
                         return False, "; ".join(errs) if errs else "未发现可学习的课程"
-                    target_ids = [str(c["id"]) for c in courses if float(c.get("progress", 0)) < 99.9]
+                    target_ids = [
+                        str(c["id"])
+                        for c in courses
+                        if not c.get("finished") and float(c.get("progress", 0)) < 99.5
+                    ]
                     if not target_ids:
-                        target_ids = [str(c["id"]) for c in courses]
+                        return False, "当前账号所有课程均已达到完成状态"
 
                 self.stop_event.clear()
                 self.pause_event.clear()
@@ -443,14 +517,22 @@ def create_app(data_dir: Optional[str] = None, template_dir: Optional[str] = Non
                         break
 
                     c_info = self.cached_courses.get(str(cid)) or {}
-                    c_type = c_info.get("type") or ("zhidao" if re.match(r".*[a-zA-Z].*", str(cid)) else "hike")
-                    c_name = c_info.get("name") or f"课程 #{cid}"
-                    self.state["current_course"] = {"id": str(cid), "name": c_name, "type": c_type}
+                    cid_str = str(cid)
+                    if cid_str.startswith("ai:"):
+                        c_type = "ai"
+                    else:
+                        c_type = c_info.get("type") or ("zhidao" if re.match(r".*[a-zA-Z].*", cid_str) else "hike")
+                    c_name = c_info.get("name") or f"课程 #{cid_str}"
+                    self.state["current_course"] = {"id": cid_str, "name": c_name, "type": c_type}
                     self.state["action"] = f"载入课程 ({idx}/{len(course_ids)}): {c_name}"
                     self.add_log(f"📚 [{idx}/{len(course_ids)}] 开始课程：{c_name} ({c_type})", "INFO")
 
                     try:
-                        self.fucker.fuckCourse(str(cid))
+                        if c_type == "ai":
+                            parts = cid_str.split(":")
+                            self.fucker.fuckAiCourse(int(parts[1]), int(parts[2]), {}, no_exam=True)
+                        else:
+                            self.fucker.fuckCourse(cid_str)
                         self.add_log(f"✅ 课程已学完：{c_name}", "INFO")
                     except InterruptedError:
                         self.add_log("⏹ 任务已被用户停止", "WARNING")
@@ -763,6 +845,7 @@ def create_app(data_dir: Optional[str] = None, template_dir: Optional[str] = Non
                 "account_id": acc.account_id,
                 "courses": course_list,
                 "count": len(course_list),
+                "warnings": errors,
             }
         )
 

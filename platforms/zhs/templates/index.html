@@ -958,6 +958,9 @@
           const courses = data.courses || [];
           badge.innerText = `${courses.length} 门课程`;
           renderCourses(courses);
+          if (data.warnings && data.warnings.length > 0) {
+            showToast('部分课程接口警告: ' + data.warnings.join('；'), 'warn');
+          }
         } else {
           badge.innerText = '0 门课程';
           container.innerHTML = `<div class="col-span-full text-center py-10 text-xs font-semibold" style="color:var(--momoi)">${escapeHtml(data.msg || '获取课程失败')}</div>`;
@@ -974,26 +977,37 @@
         return;
       }
       container.innerHTML = courses.map(c => {
-        const isFinished = c.progress >= 99.5;
-        const typeBadge = c.type === 'zhidao'
-          ? `<span class="ba-skew-tag px-2 py-0.5 text-[10px] font-bold text-white" style="background:var(--accent)"><span>共享学分课</span></span>`
-          : `<span class="ba-skew-tag px-2 py-0.5 text-[10px] font-bold text-white" style="background:var(--momoi)"><span>校内学分课</span></span>`;
+        const isFinished = Boolean(c.finished) || Number(c.progress || 0) >= 99.5;
+        let typeBadge = `<span class="ba-skew-tag px-2 py-0.5 text-[10px] font-bold text-white" style="background:var(--accent)"><span>${escapeHtml(c.type_label || '共享学分课')}</span></span>`;
+        if (c.type === 'hike') {
+          typeBadge = `<span class="ba-skew-tag px-2 py-0.5 text-[10px] font-bold text-white" style="background:var(--momoi)"><span>校内学分课</span></span>`;
+        } else if (c.type === 'ai') {
+          typeBadge = `<span class="ba-skew-tag px-2 py-0.5 text-[10px] font-bold text-white" style="background:linear-gradient(135deg,#06b6d4,#8b5cf6)"><span>AI 知识图谱课</span></span>`;
+        } else if (isFinished) {
+          typeBadge = `<span class="ba-skew-tag px-2 py-0.5 text-[10px] font-bold ba-inner-box text-sub"><span>共享课 · 已结课</span></span>`;
+        }
 
         const encodedId = encodeURIComponent(c.id);
-        const portalLinks = c.type === 'zhidao'
-          ? `
+        let portalLinks = '';
+        if (c.type === 'zhidao') {
+          portalLinks = `
             <a href="https://onlineexamh5new.zhihuishu.com/stuExamWeb.html#/webExamList?recruitAndCourseId=${encodedId}" target="_blank" rel="noopener noreferrer" class="ba-skew-btn ba-btn-ghost px-2 py-1 text-[11px] font-semibold"><span>📝 测验</span></a>
             <a href="https://onlineweb.zhihuishu.com/onlinestuh5" target="_blank" rel="noopener noreferrer" class="ba-skew-btn ba-btn-ghost px-2 py-1 text-[11px] font-semibold"><span>💬 问答</span></a>
             <a href="https://studyvideoh5.zhihuishu.com/stuStudy?recruitAndCourseId=${encodedId}" target="_blank" rel="noopener noreferrer" class="ba-skew-btn ba-btn-ghost px-2 py-1 text-[11px] font-semibold"><span>📖 学习</span></a>
-          `
-          : `<a href="https://hike.zhihuishu.com/aidedteaching/sourceLearning/sourceLearning?courseId=${encodedId}" target="_blank" rel="noopener noreferrer" class="ba-skew-btn ba-btn-ghost px-2 py-1 text-[11px] font-semibold"><span>📝 练习/讨论</span></a>`;
+          `;
+        } else if (c.type === 'ai') {
+          portalLinks = `<a href="https://onlineweb.zhihuishu.com/onlinestuh5" target="_blank" rel="noopener noreferrer" class="ba-skew-btn ba-btn-ghost px-2 py-1 text-[11px] font-semibold"><span>📖 AI 课程页</span></a>`;
+        } else {
+          portalLinks = `<a href="https://hike.zhihuishu.com/aidedteaching/sourceLearning/sourceLearning?courseId=${encodedId}" target="_blank" rel="noopener noreferrer" class="ba-skew-btn ba-btn-ghost px-2 py-1 text-[11px] font-semibold"><span>📝 练习/讨论</span></a>`;
+        }
 
         return `
-          <div class="ba-card rounded-2xl p-4 pl-5 flex flex-col justify-between space-y-3">
+          <div class="ba-card rounded-2xl p-4 pl-5 flex flex-col justify-between space-y-3 ${isFinished ? 'opacity-80' : ''}">
             <div class="flex items-start justify-between gap-2">
-              <div class="flex items-start gap-2.5 overflow-hidden">
+              <div class="flex items-start gap-2.5 overflow-hidden flex-1">
                 <input type="checkbox" class="course-checkbox mt-1 rounded accent-emerald-500" value="${escapeAttr(c.id)}" ${isFinished ? '' : 'checked'}>
-                <div class="overflow-hidden">
+                ${c.cover ? `<img src="${escapeAttr(c.cover)}" alt="" class="w-11 h-11 rounded-xl object-cover flex-shrink-0 ba-inner-box" onerror="this.remove()">` : ''}
+                <div class="overflow-hidden flex-1">
                   <h3 class="text-sm font-black text-main line-clamp-1" title="${escapeAttr(c.name)}">${escapeHtml(c.name)}</h3>
                   <p class="text-xs text-sub mt-0.5 truncate">${escapeHtml(c.school || '')} ${c.instructor ? '· ' + escapeHtml(c.instructor) : ''}</p>
                 </div>

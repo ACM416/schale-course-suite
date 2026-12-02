@@ -345,26 +345,31 @@ class Fucker:
 # so we need to use different methods for different API
 #############################################
 # following are methods for studyservice-api.zhihuishu.com API
-    def getZhidaoList(self):
+    def getZhidaoList(self, status: int = 0):
         """
         ### Get all courses of zhidao from server
+        * `status`: 0 = in-progress, 1 = finished, 3 = all
         """
-        if self.courses.zhidao:
+        if status == 0 and self.courses.zhidao:
             return self.courses.zhidao
         url = "https://onlineservice-api.zhihuishu.com/gateway/t/v1/student/course/share/queryShareCourseInfo"
         self._checkCookies()
         self._sessionReady()
-        page = 1 # initial page number
-        data = {"status": 0, "pageNo": page, "pageSize": 5}
+        page_size = 50
+        page = 1
+        data = {"status": status, "pageNo": page, "pageSize": page_size}
         r = self.zhidaoQuery(url, data, ok_code=200, key=HOME_KEY).result
         r.default = None
-        total = r.totalCount or 0
-        self.courses.zhidao = r.courseOpenDtos or []
-        for i in range(2, int(math.ceil(total/5))+1):
+        total = int(r.totalCount or 0)
+        courses = list(r.courseOpenDtos or [])
+        for i in range(2, int(math.ceil(total / float(page_size))) + 1):
             data["pageNo"] = i
             r = self.zhidaoQuery(url, data, ok_code=200, key=HOME_KEY).result
-            self.courses.zhidao += r.courseOpenDtos
-        return self.courses.zhidao
+            r.default = None
+            courses += list(r.courseOpenDtos or [])
+        if status == 0:
+            self.courses.zhidao = courses
+        return courses
 
     def getZhidaoContext(self, RAC_id:str, force:bool=False):
         """
@@ -873,7 +878,15 @@ class Fucker:
         }
         r = self._apiQuery(url, params, "GET").result
         r.default = None
-        self.courses.hike = r.startInngcourseList or []# I've given up on their eNgLIsH
+        merged = []
+        seen_ids = set()
+        for bucket in (r.startInngcourseList or [], r.courseList or []):
+            for item in bucket:
+                cid = getattr(item, "courseId", None)
+                if cid is not None and cid not in seen_ids:
+                    seen_ids.add(cid)
+                    merged.append(item)
+        self.courses.hike = merged
         return self.courses.hike
 
     def getHikeContext(self, course_id:str, force:bool=False):
@@ -1282,7 +1295,10 @@ class Fucker:
 
             begin_time = time.time()  # real world time
             prefix = self.prefix  # prefix for tree-like print
-            w_lim = os.get_terminal_size().columns-1  # width limit for terminal output
+            try:
+                w_lim = os.get_terminal_size().columns - 1
+            except Exception:
+                w_lim = 80
 
             cakeThemeList = knowledgePoints.cakeThemeList
         except Exception as e:
